@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"net/http"
 	"net/url"
 	"os"
@@ -213,7 +212,7 @@ func (m *Client) Install(_registry, d, tag string, arch string, printInfo bool, 
 
 				resp, err = m.c.Do(req)
 				if resp.StatusCode != 200 {
-					bts, er := ioutil.ReadAll(resp.Body)
+					bts, er := io.ReadAll(resp.Body)
 					resp.Body.Close()
 					logrus.Debugln(string(bts), er)
 					switch resp.StatusCode {
@@ -224,7 +223,7 @@ func (m *Client) Install(_registry, d, tag string, arch string, printInfo bool, 
 						resp.Body.Close()
 						req.Header.Set("Accept", "application/vnd.docker.distribution.manifest.list.v2+json")
 						resp, err = m.c.Do(req)
-						bts, er := ioutil.ReadAll(resp.Body)
+						bts, er := io.ReadAll(resp.Body)
 						fmt.Println(string(bts), er)
 					}
 					//TODO
@@ -317,7 +316,7 @@ func (m *Client) download(_registry, d, tag string, digest digest.Digest, authHe
 					dest, err = os.OpenFile(filepath.Join(tmpDir, digest.Encoded()+".json"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0666)
 					if err == nil {
 						var bts []byte
-						bts, err = ioutil.ReadAll(resp.Body)
+						bts, err = io.ReadAll(resp.Body)
 						var lastLayerInfo LayerInfo
 						err = json.Unmarshal(bts, &lastLayerInfo)
 						resp.Body.Close()
@@ -347,7 +346,7 @@ func (m *Client) download(_registry, d, tag string, digest digest.Digest, authHe
 										continue
 									}
 									if err == nil || os.IsExist(err) {
-										err = ioutil.WriteFile(filepath.Join(layerDirName, "VERSION"), []byte("1.0"), 0666)
+										err = os.WriteFile(filepath.Join(layerDirName, "VERSION"), []byte("1.0"), 0666)
 										if err == nil {
 											req, err = http.NewRequest("GET", fmt.Sprintf("https://%s/v2/%s/blobs/%s", _registry, d, layer.Digest), nil)
 											if err == nil {
@@ -371,7 +370,7 @@ func (m *Client) download(_registry, d, tag string, digest digest.Digest, authHe
 																}
 															}
 														} else {
-															bts, _ := ioutil.ReadAll(resp.Body)
+															bts, _ := io.ReadAll(resp.Body)
 															logrus.Fatalln("下载失败", string(bts))
 														}
 													}
@@ -432,7 +431,8 @@ func (m *Client) download(_registry, d, tag string, digest digest.Digest, authHe
 									if err == nil {
 										manifest.Close()
 										var repositories = make(map[string]interface{})
-										repositories[d] = map[string]string{
+										var key = fmt.Sprintf("%s/%s", _registry, d)
+										repositories[key] = map[string]string{
 											tag: fakeLayerId,
 										}
 										var rFile *os.File
