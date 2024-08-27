@@ -40,15 +40,18 @@ func main() {
 		tag = args[1]
 	} else {
 		var found bool
-		pkg, tag, found = strings.Cut(pkg, ":")
-		if !found {
-			tag = "latest"
-		}
+
 		partsOfPkg := strings.Split(pkg, "/")
 		if len(partsOfPkg) == 3 {
 			registry = partsOfPkg[0]
 			pkg = strings.Join(partsOfPkg[1:], "/")
 		}
+
+		pkg, tag, found = strings.Cut(pkg, ":")
+		if !found {
+			tag = "latest"
+		}
+
 	}
 
 	var client dget.Client
