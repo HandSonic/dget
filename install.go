@@ -20,6 +20,7 @@ import (
 	"github.com/docker/distribution/manifest/manifestlist"
 	"github.com/opencontainers/go-digest"
 	"github.com/sirupsen/logrus"
+	"github.com/u-root/uio/cp"
 )
 
 // const _registry = "registry-1.docker.io"
@@ -41,7 +42,7 @@ type LayerInfo struct {
 		OpenStdin    bool
 		StdinOnce    bool
 		Env          []string
-		CMd          []string
+		Cmd          []string
 		Image        string
 		Volumes      map[string]interface{}
 		WorkingDir   string
@@ -300,6 +301,8 @@ response:
 
 func (m *Client) download(_registry, d, tag string, digest digest.Digest, authHeader http.Header, layers []Layer) (err error) {
 	var tmpDir = fmt.Sprintf("tmp_%s_%s", d, tag)
+	var cacheDir = "layer_cache"
+	err = os.MkdirAll(cacheDir, 0777)
 	err = os.MkdirAll(tmpDir, 0777)
 	if err == nil {
 		if _, e := os.Stat(filepath.Join(tmpDir, "repositories")); e == nil {
@@ -324,7 +327,7 @@ func (m *Client) download(_registry, d, tag string, digest digest.Digest, authHe
 						var config []PackageConfig
 						config = append(config, PackageConfig{
 							Config:   digest.Encoded() + ".json",
-							RepoTags: []string{d + ":" + tag},
+							RepoTags: []string{_registry + "/" + d + ":" + tag},
 						})
 						if err == nil {
 							_, err = io.Copy(dest, bytes.NewReader(bts))
@@ -341,6 +344,15 @@ func (m *Client) download(_registry, d, tag string, digest digest.Digest, authHe
 									err = os.Mkdir(layerDirName, 0777)
 									if _, er := os.Stat(filepath.Join(layerDirName, "layer.tar")); er == nil {
 										logrus.Infoln("layer", fakeLayerId, "is existed, continue")
+										config[0].Layers = append(config[0].Layers, fakeLayerId+"/layer.tar")
+										parentid = fakeLayerId
+										continue
+									}
+									cacheLayerDirName := filepath.Join(cacheDir, fakeLayerId)
+									os.MkdirAll(cacheLayerDirName, 0777)
+									if _, er := os.Stat(filepath.Join(cacheLayerDirName, "layer.tar")); er == nil {
+										logrus.Info("从本地缓存复制...")
+										cp.CopyTree(cacheLayerDirName, layerDirName)
 										config[0].Layers = append(config[0].Layers, fakeLayerId+"/layer.tar")
 										parentid = fakeLayerId
 										continue
@@ -386,6 +398,7 @@ func (m *Client) download(_registry, d, tag string, digest digest.Digest, authHe
 													var greader *gzip.Reader
 													greader, err = gzip.NewReader(resp.Body)
 													if err == nil {
+
 														_, err = io.Copy(dst, greader)
 														if err == nil {
 															dst.Close()
@@ -405,6 +418,7 @@ func (m *Client) download(_registry, d, tag string, digest digest.Digest, authHe
 																if err == nil {
 																	jsonFile.Close()
 																	err = os.Rename(filepath.Join(layerDirName, "layer.tar.part"), filepath.Join(layerDirName, "layer.tar"))
+																	cp.CopyTree(layerDirName, cacheLayerDirName)
 																}
 															}
 														}
@@ -453,6 +467,7 @@ func (m *Client) download(_registry, d, tag string, digest digest.Digest, authHe
 		}
 	maketar:
 		if err == nil {
+			logrus.Infof("正在创建压缩包，请稍候...")
 			err = writeDirToTarGz(tmpDir, tmpDir+"-img.tar.gz")
 			if err == nil {
 				fmt.Println("write tar success", tmpDir+"-img.tar.gz")
