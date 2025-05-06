@@ -20,6 +20,7 @@ import (
 	"github.com/opencontainers/go-digest"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+
 	"github.com/u-root/uio/cp"
 )
 
@@ -497,8 +498,17 @@ func (m *Client) downloadLayer(fakeLayerId string, layer *Layer, layerInfo *Laye
 		logrus.Infoln("layer", fakeLayerId, "is existed, continue")
 		return nil
 	}
+	var cacheDir = "layer_cache"
+	err = os.MkdirAll(cacheDir, 0777)
+	cacheLayerDirName := filepath.Join(cacheDir, fakeLayerId)
+	os.MkdirAll(cacheLayerDirName, 0777)
+	if _, er := os.Stat(filepath.Join(cacheLayerDirName, "layer.tar")); er == nil {
+		logrus.Info("从本地缓存复制...")
+		cp.CopyTree(cacheLayerDirName, layerDirName)
+		return nil
+	}
 	if err == nil || os.IsExist(err) {
-		err = ioutil.WriteFile(filepath.Join(layerDirName, "VERSION"), []byte("1.0"), 0666)
+		err = os.WriteFile(filepath.Join(layerDirName, "VERSION"), []byte("1.0"), 0666)
 		if err == nil {
 			var req *http.Request
 			req, err = http.NewRequest("GET", fmt.Sprintf("https://%s/v2/%s/blobs/%s", _registry, d, layer.Digest), nil)
@@ -524,7 +534,7 @@ func (m *Client) downloadLayer(fakeLayerId string, layer *Layer, layerInfo *Laye
 								}
 							}
 						} else {
-							bts, _ := ioutil.ReadAll(resp.Body)
+							bts, _ := io.ReadAll(resp.Body)
 							logrus.Fatalln("下载失败", string(bts))
 						}
 					}
@@ -548,6 +558,7 @@ func (m *Client) downloadLayer(fakeLayerId string, layer *Layer, layerInfo *Laye
 								if err == nil {
 									jsonFile.Close()
 									err = os.Rename(filepath.Join(layerDirName, "layer.tar.part"), filepath.Join(layerDirName, "layer.tar"))
+									cp.CopyTree(layerDirName, cacheLayerDirName)
 								}
 							}
 						}
