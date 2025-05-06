@@ -19,6 +19,7 @@ func main() {
 	username := flag.String("username", "", "username")
 	password := flag.String("password", "", "password")
 	tags := flag.Bool("tags", false, "获取tag列表")
+	syncCount := flag.Int("sync", 3, "并发下载数量")
 	var registry string
 	flag.StringVar(&registry, "registry", "registry-1.docker.io", "指定镜像仓库")
 
@@ -40,26 +41,24 @@ func main() {
 		tag = args[1]
 	} else {
 		var found bool
-
-		partsOfPkg := strings.Split(pkg, "/")
-		if len(partsOfPkg) == 3 {
-			registry = partsOfPkg[0]
-			pkg = strings.Join(partsOfPkg[1:], "/")
-		}
-
 		pkg, tag, found = strings.Cut(pkg, ":")
 		if !found {
 			tag = "latest"
 		}
-
+		partsOfPkg := strings.Split(pkg, "/")
+		if len(partsOfPkg) >= 3 {
+			registry = partsOfPkg[0]
+			pkg = strings.Join(partsOfPkg[1:], "/")
+		}
 	}
 
 	var client dget.Client
 	if *proxy != "" {
-		proxyUrl, err := url.Parse("http://proxyIp:proxyPort")
+		proxyUrl, err := url.Parse(*proxy)
 		if err != nil {
 			logrus.Fatalln("代理地址"+*proxy+"错误", err)
 		}
+		logrus.Info("use http proxy ", proxyUrl.String())
 		client.SetClient(&http.Client{
 			Transport: &http.Transport{
 				Proxy: http.ProxyURL(proxyUrl),
@@ -68,12 +67,8 @@ func main() {
 	} else {
 		client.SetClient(http.DefaultClient)
 	}
-	var err error
-	if *tags {
-		err = client.Tags(registry, pkg, tag, *arch, *printInfo, *username, *password)
-	} else {
-		err = client.Install(registry, pkg, tag, *arch, *printInfo, *username, *password)
-	}
+
+	var err = client.Install(*syncCount, registry, pkg, tag, *arch, *printInfo, *tags, *username, *password)
 	if err != nil {
 		logrus.Fatalln("下载发生错误", err)
 	}

@@ -7,7 +7,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/docker/distribution/manifest/manifestlist"
 	"github.com/opencontainers/go-digest"
+	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
 	"github.com/u-root/uio/cp"
 )
@@ -73,18 +73,22 @@ type PackageConfig struct {
 type Client struct {
 	c *http.Client
 }
+
 type TagList struct {
 	Name string
 	Tags []string
 }
 
+type SyncSignal struct{}
+
 func (m *Client) SetClient(c *http.Client) {
 	m.c = c
 }
-func (m *Client) Tags(_registry, d, tag string, arch string, printInfo bool, username string, password string) (err error) {
+
+func (m *Client) Install(syncCount int, _registry, d, tag string, arch string, printInfo bool, onlyGetTag bool, username string, password string) (err error) {
 	var authUrl = _authUrl
 	var regService = _regService
-	resp, err := http.Get(fmt.Sprintf("https://%s/v2/", _registry))
+	resp, err := m.c.Get(fmt.Sprintf("https://%s/v2/", _registry))
 	if err == nil {
 		if !strings.Contains(d, "/") {
 			d = "library/" + d
@@ -92,89 +96,32 @@ func (m *Client) Tags(_registry, d, tag string, arch string, printInfo bool, use
 		if resp.StatusCode == 401 {
 			//Bearer realm="https://auth.docker.io/token",service="registry.docker.io"
 			var hAuths = strings.Split(resp.Header.Get("Www-Authenticate"), "\"")
+			logrus.Debugln("Www-Authenticate", hAuths)
 			if len(hAuths) > 1 {
 				authUrl = hAuths[1]
 			}
 			if len(hAuths) > 3 {
 				regService = hAuths[3]
 			} else {
-				regService = ""
+				regService = _registry
 			}
 		}
 		resp.Body.Close()
 		var accessToken string
 		logrus.Debugln("reg_service", regService)
 		logrus.Debugln("authUrl", authUrl)
+
 		if username != "" && password != "" {
-			accessToken, err = getTokenWithBasicAuth(m, authUrl, regService, d, username, password)
+			accessToken, err = m.getTokenWithBasicAuth(authUrl, regService, d, username, password)
 		} else {
-			accessToken, err = getAuthHead(authUrl, regService, d)
+			accessToken, err = m.getAuthHead(authUrl, regService, d)
 		}
+
 		if err == nil {
+
 			var req *http.Request
 
-			var tagListURL = fmt.Sprintf("https://%s/v2/%s/tags/list", _registry, d)
-			logrus.Debugln("tags request", tagListURL)
-
-			req, err = http.NewRequest("GET", tagListURL, nil)
-			if err == nil {
-				req.Header.Add("Authorization", "Bearer "+accessToken)
-				resp, err = m.c.Do(req)
-				if err == nil && resp.StatusCode == 200 {
-					var bts []byte
-					bts, err = io.ReadAll(resp.Body)
-					logrus.Debugln("tags response", string(bts))
-					if err == nil {
-						var tagList TagList
-						err = json.Unmarshal(bts, &tagList)
-
-						if err == nil && len(tagList.Tags) > 0 {
-							for i := 0; i < len(tagList.Tags); i++ {
-								logrus.Println(tagList.Tags[i])
-							}
-						}
-					}
-					resp.Body.Close()
-				}
-			}
-
-		}
-	}
-	return err
-}
-func (m *Client) Install(_registry, d, tag string, arch string, printInfo bool, username string, password string) (err error) {
-	var authUrl = _authUrl
-	var regService = _regService
-	resp, err := http.Get(fmt.Sprintf("https://%s/v2/", _registry))
-	if err == nil {
-		if !strings.Contains(d, "/") {
-			d = "library/" + d
-		}
-		if resp.StatusCode == 401 {
-			//Bearer realm="https://auth.docker.io/token",service="registry.docker.io"
-			var hAuths = strings.Split(resp.Header.Get("Www-Authenticate"), "\"")
-			if len(hAuths) > 1 {
-				authUrl = hAuths[1]
-			}
-			if len(hAuths) > 3 {
-				regService = hAuths[3]
-			} else {
-				regService = ""
-			}
-		}
-		resp.Body.Close()
-		var accessToken string
-		logrus.Debugln("reg_service", regService)
-		logrus.Debugln("authUrl", authUrl)
-		if username != "" && password != "" {
-			accessToken, err = getTokenWithBasicAuth(m, authUrl, regService, d, username, password)
-		} else {
-			accessToken, err = getAuthHead(authUrl, regService, d)
-		}
-		if err == nil {
-			var req *http.Request
-
-			if tag == "latest" {
+			if onlyGetTag {
 				var tagListURL = fmt.Sprintf("https://%s/v2/%s/tags/list", _registry, d)
 				logrus.Debugln("tags request", tagListURL)
 
@@ -192,6 +139,9 @@ func (m *Client) Install(_registry, d, tag string, arch string, printInfo bool, 
 
 							if err == nil && len(tagList.Tags) > 0 {
 								tag = tagList.Tags[0]
+								fmt.Println("获取到的tag列表为:")
+								fmt.Println(strings.Join(tagList.Tags, ","))
+								return
 							}
 						}
 						resp.Body.Close()
@@ -206,8 +156,8 @@ func (m *Client) Install(_registry, d, tag string, arch string, printInfo bool, 
 				logrus.Debugln("Authorization by", accessToken)
 				req.Header.Add("Authorization", "Bearer "+accessToken)
 				// req.Header.Add("Accept", "application/vnd.oci.image.manifest.v1+json")
-				req.Header.Add("Accept", "application/vnd.oci.image.index.v1+json")
 				req.Header.Add("Accept", "application/vnd.docker.distribution.manifest.list.v2+json")
+				req.Header.Add("Accept", "application/vnd.oci.image.index.v1+json")
 
 				var authHeader = req.Header
 
@@ -284,7 +234,8 @@ func (m *Client) Install(_registry, d, tag string, arch string, printInfo bool, 
 								resp.Body.Close()
 								logrus.Infof("获得Manifest信息，共%d层需要下载", len(info.Layers))
 
-								err = m.download(_registry, d, tag, info.Config.Digest, authHeader, info.Layers)
+								err = m.download(syncCount, _registry, d, tag, info.Config.Digest, authHeader, info.Layers)
+
 								if err != nil {
 									goto response
 								}
@@ -299,14 +250,37 @@ response:
 	return
 }
 
-func (m *Client) download(_registry, d, tag string, digest digest.Digest, authHeader http.Header, layers []Layer) (err error) {
+func (m *Client) getTokenWithBasicAuth(url, service, repository, username, password string) (string, error) {
+	req, err := http.NewRequest(http.MethodGet, url, http.NoBody)
+	if err != nil {
+		logrus.Fatal(err)
+		return "", err
+	}
+	req.SetBasicAuth(username, password)
+
+	query := req.URL.Query()
+	query.Add("service", service)
+	query.Add("scope", fmt.Sprintf("repository:%s:pull", repository))
+	req.URL.RawQuery = query.Encode()
+	resp, err := m.c.Do(req)
+	if err == nil {
+		defer resp.Body.Close()
+		var results map[string]interface{}
+		err = json.NewDecoder(resp.Body).Decode(&results)
+		logrus.Debug(results)
+		if err == nil && results["token"] != nil {
+			return results["token"].(string), nil
+		}
+	}
+	return "", err
+}
+
+func (m *Client) download(syncCount int, _registry, d, tag string, digest digest.Digest, authHeader http.Header, layers []Layer) (err error) {
 	var tmpDir = fmt.Sprintf("tmp_%s_%s", d, tag)
-	var cacheDir = "layer_cache"
-	err = os.MkdirAll(cacheDir, 0777)
 	err = os.MkdirAll(tmpDir, 0777)
 	if err == nil {
 		if _, e := os.Stat(filepath.Join(tmpDir, "repositories")); e == nil {
-			logrus.Info(tmpDir, "is downloaded,use dir as cache")
+			logrus.Info(tmpDir, " is downloaded,use dir as cache")
 		} else {
 			var req *http.Request
 			req, err = http.NewRequest("GET", fmt.Sprintf("https://%s/v2/%s/blobs/%s", _registry, d, digest), nil)
@@ -335,110 +309,61 @@ func (m *Client) download(_registry, d, tag string, digest digest.Digest, authHe
 							if err == nil {
 								parentid := ""
 								var fakeLayerId string
+								var downloadStatus = make(map[int]bool)
+								var notifyChan = make(chan int, 1)
+								//限制并发下载数为3
+								var ch = make(chan SyncSignal, syncCount)
 								for n, layer := range layers {
 									namer := sha256.New()
 									namer.Write([]byte(parentid + "\n" + layer.Digest + "\n"))
 									fakeLayerId = hex.EncodeToString(namer.Sum(nil))
 									logrus.Infoln("handle layer", n, fakeLayerId, layer.Urls)
-									layerDirName := filepath.Join(tmpDir, fakeLayerId)
-									err = os.Mkdir(layerDirName, 0777)
-									if _, er := os.Stat(filepath.Join(layerDirName, "layer.tar")); er == nil {
-										logrus.Infoln("layer", fakeLayerId, "is existed, continue")
-										config[0].Layers = append(config[0].Layers, fakeLayerId+"/layer.tar")
-										parentid = fakeLayerId
-										continue
-									}
-									cacheLayerDirName := filepath.Join(cacheDir, fakeLayerId)
-									os.MkdirAll(cacheLayerDirName, 0777)
-									if _, er := os.Stat(filepath.Join(cacheLayerDirName, "layer.tar")); er == nil {
-										logrus.Info("从本地缓存复制...")
-										cp.CopyTree(cacheLayerDirName, layerDirName)
-										config[0].Layers = append(config[0].Layers, fakeLayerId+"/layer.tar")
-										parentid = fakeLayerId
-										continue
-									}
-									if err == nil || os.IsExist(err) {
-										err = os.WriteFile(filepath.Join(layerDirName, "VERSION"), []byte("1.0"), 0666)
-										if err == nil {
-											req, err = http.NewRequest("GET", fmt.Sprintf("https://%s/v2/%s/blobs/%s", _registry, d, layer.Digest), nil)
-											if err == nil {
-												req.Header = authHeader
-												req.Header.Set("Accept", "application/vnd.docker.distribution.manifest.v2+json")
-												resp, err = m.c.Do(req)
-												if err == nil {
-													if resp.StatusCode != 200 {
-														defer resp.Body.Close()
-														if len(layer.Urls) > 0 {
-															req, err = http.NewRequest("GET", layer.Urls[0], nil)
-															if err == nil {
-																req.Header = authHeader
-																req.Header.Set("Accept", "application/vnd.docker.distribution.manifest.v2+json")
-																resp, err = m.c.Do(req)
-																if err == nil {
-																	if resp.StatusCode != 200 {
-																		err = fmt.Errorf("download from customized url fail for layer[%d]", n)
-																		return err
-																	}
-																}
-															}
-														} else {
-															bts, _ := io.ReadAll(resp.Body)
-															logrus.Fatalln("下载失败", string(bts))
-														}
-													}
-												}
-												if err != nil {
-													logrus.Errorf("请求第%d/%d层失败:%v", n+1, len(layers), err)
-												} else {
-													logrus.Infof("请求第%d/%d层成功", n+1, len(layers))
-												}
-												var dst *os.File
-												dst, err = os.OpenFile(filepath.Join(layerDirName, "layer.tar.part"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0666)
-												if err == nil {
-													var greader *gzip.Reader
-													greader, err = gzip.NewReader(resp.Body)
-													if err == nil {
 
-														_, err = io.Copy(dst, greader)
-														if err == nil {
-															dst.Close()
-															var layerInfo LayerInfo
-															if n == len(layers)-1 {
-																layerInfo = lastLayerInfo
-															}
-															layerInfo.Id = fakeLayerId
-															if parentid != "" {
-																layerInfo.Parent = parentid
-															}
-															parentid = fakeLayerId
-															var jsonFile *os.File
-															jsonFile, err = os.OpenFile(filepath.Join(layerDirName, "json"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0666)
-															if err == nil {
-																err = json.NewEncoder(jsonFile).Encode(&layerInfo)
-																if err == nil {
-																	jsonFile.Close()
-																	err = os.Rename(filepath.Join(layerDirName, "layer.tar.part"), filepath.Join(layerDirName, "layer.tar"))
-																	cp.CopyTree(layerDirName, cacheLayerDirName)
-																}
-															}
-														}
-													}
-												}
-												if err != nil {
-													logrus.Errorf("保存第%d/%d层失败,%v", n+1, len(layers), err)
-												} else {
-													logrus.Infof("保存第%d/%d层成功", n+1, len(layers))
-												}
-												if err != nil {
-													return err
-												} else {
-													config[0].Layers = append(config[0].Layers, fakeLayerId+"/layer.tar")
-												}
-											}
+									var layerInfo LayerInfo
+									if n == len(layers)-1 {
+										layerInfo = lastLayerInfo
+									}
+									layerInfo.Id = fakeLayerId
+									if parentid != "" {
+										layerInfo.Parent = parentid
+									}
+
+									config[0].Layers = append(config[0].Layers, fakeLayerId+"/layer.tar")
+									var copyedHeader = make(http.Header)
+									for k, v := range authHeader {
+										copyedHeader[k] = v
+									}
+									go func(fakeLayerId string, layer Layer, n int, notifyChan chan int, layerInfo *LayerInfo, tmpDir string, _registry string, d string, authHeader http.Header) {
+										ch <- SyncSignal{}
+										er := m.downloadLayer(fakeLayerId, &layer, layerInfo, tmpDir, _registry, d, authHeader)
+										if er != nil {
+											logrus.Errorf("下载第%d/%d层失败:%s", n+1, len(layers), err)
+											err = er
 										}
+										notifyChan <- n
+										<-ch
+									}(fakeLayerId, layer, n, notifyChan, &layerInfo, tmpDir, _registry, d, copyedHeader)
+									parentid = fakeLayerId
+								}
+
+								for len(downloadStatus) < len(layers) {
+									n := <-notifyChan
+									downloadStatus[n] = true
+									if len(downloadStatus) == len(layers) {
+										close(notifyChan)
+										logrus.Infof("[%d/%d]下载完成", len(downloadStatus), len(layers))
+										break
+									} else {
+										logrus.Infof("[%d/%d]第%d层下载完成", len(downloadStatus), len(layers), n+1)
 									}
 								}
+
+								if err != nil {
+									return err
+								}
+
 								var manifest *os.File
+								logrus.Debugln("write manifest to", filepath.Join(tmpDir, "manifest.json"))
 								manifest, err = os.OpenFile(filepath.Join(tmpDir, "manifest.json"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0666)
 								if err == nil {
 									err = json.NewEncoder(manifest).Encode(&config)
@@ -453,11 +378,13 @@ func (m *Client) download(_registry, d, tag string, digest digest.Digest, authHe
 										rFile, err = os.OpenFile(filepath.Join(tmpDir, "repositories"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0666)
 										if err == nil {
 											err = json.NewEncoder(rFile).Encode(&repositories)
+											logrus.Debugln("write repositories to", filepath.Join(tmpDir, "repositories"))
 											goto maketar
 										}
 									}
-
 								}
+								logrus.Debugln("write manifest fail", err)
+
 							}
 						}
 					}
@@ -471,45 +398,34 @@ func (m *Client) download(_registry, d, tag string, digest digest.Digest, authHe
 			err = writeDirToTarGz(tmpDir, tmpDir+"-img.tar.gz")
 			if err == nil {
 				fmt.Println("write tar success", tmpDir+"-img.tar.gz")
+			} else {
+				logrus.Debugln("write tar fail", err)
 			}
 		}
 	}
 	return
 }
 
-func getTokenWithBasicAuth(m *Client, url, service, repository, username, password string) (string, error) {
-	req, err := http.NewRequest(http.MethodGet, url, http.NoBody)
-	if err != nil {
-		logrus.Fatal(err)
-		return "", err
-	}
-	req.SetBasicAuth(username, password)
-
-	query := req.URL.Query()
-	query.Add("service", service)
-	query.Add("scope", fmt.Sprintf("repository:%s:pull", repository))
-	req.URL.RawQuery = query.Encode()
-	resp, err := m.c.Do(req)
+func (m *Client) getAuthHead(a, r, d string) (string, error) {
+	var regUrl = fmt.Sprintf("%s?service=%s&scope=repository:%s:pull", a, r, d)
+	logrus.Debug("get auth head from ", regUrl)
+	resp, err := m.c.Get(regUrl)
 	if err == nil {
 		defer resp.Body.Close()
 		var results map[string]interface{}
 		err = json.NewDecoder(resp.Body).Decode(&results)
 		logrus.Debug(results)
-		if err == nil && results["token"] != nil {
-			return results["token"].(string), nil
-		}
-	}
-	return "", err
-}
-func getAuthHead(a, r, d string) (string, error) {
-	resp, err := http.Get(fmt.Sprintf("%s?service=%s&scope=repository:%s:pull", a, r, d))
-	if err == nil {
-		defer resp.Body.Close()
-		var results map[string]interface{}
-		err = json.NewDecoder(resp.Body).Decode(&results)
-		logrus.Debug(results)
-		if err == nil && results["access_token"] != nil {
-			return results["access_token"].(string), nil
+		if err == nil {
+			var accessToken string
+			if results["access_token"] != nil {
+				accessToken = results["access_token"].(string)
+			} else if results["token"] != nil {
+				accessToken = results["token"].(string)
+			}
+			if accessToken != "" {
+				return accessToken, nil
+			}
+			return "", errors.New("access_token is empty")
 		}
 	}
 	return "", err
@@ -520,6 +436,7 @@ func writeDirToTarGz(sourcedir, destinationfile string) error {
 	gzFile, err := os.Create(destinationfile)
 	gf := gzip.NewWriter(gzFile)
 	tw := tar.NewWriter(gf)
+	logrus.Debug("write tgz file to ", destinationfile)
 	if err == nil {
 
 		defer func() {
@@ -535,6 +452,7 @@ func writeDirToTarGz(sourcedir, destinationfile string) error {
 			}
 			relPath, err := filepath.Rel(sourcedir, path)
 			if err == nil && relPath != "." {
+				logrus.Debugln("write", relPath)
 				header, err := tar.FileInfoHeader(info, path)
 				if err != nil {
 					return err
@@ -570,4 +488,77 @@ func writeDirToTarGz(sourcedir, destinationfile string) error {
 func SetLogLevel(lvl logrus.Level) {
 	logrus.SetLevel(lvl)
 	logrus.Debugln("设置日志级别为", lvl)
+}
+
+func (m *Client) downloadLayer(fakeLayerId string, layer *Layer, layerInfo *LayerInfo, tmpDir string, _registry string, d string, authHeader http.Header) error {
+	layerDirName := filepath.Join(tmpDir, fakeLayerId)
+	err := os.Mkdir(layerDirName, 0777)
+	if _, er := os.Stat(filepath.Join(layerDirName, "layer.tar")); er == nil {
+		logrus.Infoln("layer", fakeLayerId, "is existed, continue")
+		return nil
+	}
+	if err == nil || os.IsExist(err) {
+		err = ioutil.WriteFile(filepath.Join(layerDirName, "VERSION"), []byte("1.0"), 0666)
+		if err == nil {
+			var req *http.Request
+			req, err = http.NewRequest("GET", fmt.Sprintf("https://%s/v2/%s/blobs/%s", _registry, d, layer.Digest), nil)
+			if err == nil {
+				req.Header = authHeader
+				req.Header.Set("Accept", "application/vnd.docker.distribution.manifest.v2+json")
+				var resp *http.Response
+				resp, err = m.c.Do(req)
+				if err == nil {
+					if resp.StatusCode != 200 {
+						defer resp.Body.Close()
+						if len(layer.Urls) > 0 {
+							req, err = http.NewRequest("GET", layer.Urls[0], nil)
+							if err == nil {
+								req.Header = authHeader
+								req.Header.Set("Accept", "application/vnd.docker.distribution.manifest.v2+json")
+								resp, err = m.c.Do(req)
+								if err == nil {
+									if resp.StatusCode != 200 {
+										err = fmt.Errorf("download from customized url fail")
+										return err
+									}
+								}
+							}
+						} else {
+							bts, _ := ioutil.ReadAll(resp.Body)
+							logrus.Fatalln("下载失败", string(bts))
+						}
+					}
+				}
+				if err != nil {
+					return errors.Wrap(err, "请求失败")
+				}
+				var dst *os.File
+				dst, err = os.OpenFile(filepath.Join(layerDirName, "layer.tar.part"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0666)
+				if err == nil {
+					var greader *gzip.Reader
+					greader, err = gzip.NewReader(resp.Body)
+					if err == nil {
+						_, err = io.Copy(dst, greader)
+						if err == nil {
+							dst.Close()
+							var jsonFile *os.File
+							jsonFile, err = os.OpenFile(filepath.Join(layerDirName, "json"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0666)
+							if err == nil {
+								err = json.NewEncoder(jsonFile).Encode(layerInfo)
+								if err == nil {
+									jsonFile.Close()
+									err = os.Rename(filepath.Join(layerDirName, "layer.tar.part"), filepath.Join(layerDirName, "layer.tar"))
+								}
+							}
+						}
+					}
+				}
+				if err != nil {
+					err = errors.Wrap(err, "下载失败")
+				}
+				return err
+			}
+		}
+	}
+	return err
 }
