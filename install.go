@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"io/ioutil"
 	"net/http"
 	"net/url"
 	"os"
@@ -21,6 +20,8 @@ import (
 	"github.com/opencontainers/go-digest"
 	"github.com/pkg/errors"
 	"github.com/sirupsen/logrus"
+
+	"github.com/u-root/uio/cp"
 )
 
 // const _registry = "registry-1.docker.io"
@@ -42,7 +43,7 @@ type LayerInfo struct {
 		OpenStdin    bool
 		StdinOnce    bool
 		Env          []string
-		CMd          []string
+		Cmd          []string
 		Image        string
 		Volumes      map[string]interface{}
 		WorkingDir   string
@@ -174,7 +175,7 @@ func (m *Client) Install(syncCount int, _registry, d, tag string, arch string, p
 						resp.Body.Close()
 						req.Header.Set("Accept", "application/vnd.docker.distribution.manifest.list.v2+json")
 						resp, err = m.c.Do(req)
-						bts, er := ioutil.ReadAll(resp.Body)
+						bts, er := io.ReadAll(resp.Body)
 						fmt.Println(string(bts), er)
 					}
 					//TODO
@@ -293,7 +294,7 @@ func (m *Client) download(syncCount int, _registry, d, tag string, digest digest
 					dest, err = os.OpenFile(filepath.Join(tmpDir, digest.Encoded()+".json"), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0666)
 					if err == nil {
 						var bts []byte
-						bts, err = ioutil.ReadAll(resp.Body)
+						bts, err = io.ReadAll(resp.Body)
 						var lastLayerInfo LayerInfo
 						err = json.Unmarshal(bts, &lastLayerInfo)
 						resp.Body.Close()
@@ -301,7 +302,7 @@ func (m *Client) download(syncCount int, _registry, d, tag string, digest digest
 						var config []PackageConfig
 						config = append(config, PackageConfig{
 							Config:   digest.Encoded() + ".json",
-							RepoTags: []string{d + ":" + tag},
+							RepoTags: []string{_registry + "/" + d + ":" + tag},
 						})
 						if err == nil {
 							_, err = io.Copy(dest, bytes.NewReader(bts))
@@ -370,7 +371,8 @@ func (m *Client) download(syncCount int, _registry, d, tag string, digest digest
 									if err == nil {
 										manifest.Close()
 										var repositories = make(map[string]interface{})
-										repositories[d] = map[string]string{
+										var key = fmt.Sprintf("%s/%s", _registry, d)
+										repositories[key] = map[string]string{
 											tag: fakeLayerId,
 										}
 										var rFile *os.File
@@ -393,6 +395,7 @@ func (m *Client) download(syncCount int, _registry, d, tag string, digest digest
 		}
 	maketar:
 		if err == nil {
+			logrus.Infof("正在创建压缩包，请稍候...")
 			err = writeDirToTarGz(tmpDir, tmpDir+"-img.tar.gz")
 			if err == nil {
 				fmt.Println("write tar success", tmpDir+"-img.tar.gz")
@@ -495,8 +498,17 @@ func (m *Client) downloadLayer(fakeLayerId string, layer *Layer, layerInfo *Laye
 		logrus.Infoln("layer", fakeLayerId, "is existed, continue")
 		return nil
 	}
+	var cacheDir = "layer_cache"
+	err = os.MkdirAll(cacheDir, 0777)
+	cacheLayerDirName := filepath.Join(cacheDir, fakeLayerId)
+	os.MkdirAll(cacheLayerDirName, 0777)
+	if _, er := os.Stat(filepath.Join(cacheLayerDirName, "layer.tar")); er == nil {
+		logrus.Info("从本地缓存复制...")
+		cp.CopyTree(cacheLayerDirName, layerDirName)
+		return nil
+	}
 	if err == nil || os.IsExist(err) {
-		err = ioutil.WriteFile(filepath.Join(layerDirName, "VERSION"), []byte("1.0"), 0666)
+		err = os.WriteFile(filepath.Join(layerDirName, "VERSION"), []byte("1.0"), 0666)
 		if err == nil {
 			var req *http.Request
 			req, err = http.NewRequest("GET", fmt.Sprintf("https://%s/v2/%s/blobs/%s", _registry, d, layer.Digest), nil)
@@ -522,7 +534,7 @@ func (m *Client) downloadLayer(fakeLayerId string, layer *Layer, layerInfo *Laye
 								}
 							}
 						} else {
-							bts, _ := ioutil.ReadAll(resp.Body)
+							bts, _ := io.ReadAll(resp.Body)
 							logrus.Fatalln("下载失败", string(bts))
 						}
 					}
@@ -546,6 +558,7 @@ func (m *Client) downloadLayer(fakeLayerId string, layer *Layer, layerInfo *Laye
 								if err == nil {
 									jsonFile.Close()
 									err = os.Rename(filepath.Join(layerDirName, "layer.tar.part"), filepath.Join(layerDirName, "layer.tar"))
+									cp.CopyTree(layerDirName, cacheLayerDirName)
 								}
 							}
 						}
