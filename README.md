@@ -51,7 +51,7 @@ dget -registry m.daocloud.io 原包名
 
 最近很多的包都推出了多架构，命令增加了选择架构的功能
 
-使用参数-arch可以指定下载的架构，例如 linux/arm等，请使用/分隔系统和架构，例如
+使用参数`-arch`可以指定下载的架构，例如`linux/arm`等，请使用/分隔系统和架构，例如
 
 ```bash
 dget -arch linux/arm influxdb:1.8.3
@@ -59,14 +59,18 @@ dget -arch linux/arm influxdb:1.8.3
 
 ## 设置代理
 
-使用参数 -proxy 设置下载和获取时需要使用的代理
+使用参数`-proxy`设置下载和获取时需要使用的代理
+
+```bash
+dget -proxy http://localhost:10809 nginx:latest
+```
 
 ## 获取tag
 
-如果你不知道要获取那个tag的软件，可以使用-tag参数获得软件的tag列表，由@joder提供
+如果你不知道要获取那个tag的软件，可以使用`-tags`参数获得软件的tag列表，由@joder提供
 
 ```bash
-dget -tag influxdb:1.8.3
+dget -tags influxdb:1.8.3
 ```
 
 ## 直接下载链接
